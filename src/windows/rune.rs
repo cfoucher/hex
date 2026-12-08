@@ -205,6 +205,9 @@ pub fn open(event_path: PathBuf, shutdown: &'static AtomicBool, start_hidden: bo
     let Some(instance) = crate::windows::app::AppInstance::claim(start_hidden)? else {
         return Ok(());
     };
+    // Only the resident app, and before Rune picks its DX12 shader compiler
+    // at its first GPU device.
+    crate::windows::dxc::install();
     name_ui_thread();
     crate::labs::log_launch();
     shutdown.store(false, Ordering::Relaxed);

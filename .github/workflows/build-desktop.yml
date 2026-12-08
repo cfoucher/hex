@@ -234,6 +234,25 @@ jobs:
             "CMAKE_CXX_COMPILER_TARGET=aarch64-pc-windows-msvc",
             "CL=/EHsc"
           ) | Out-File -FilePath $env:GITHUB_ENV -Append
+      # hex.exe embeds DXC's dxcompiler.dll and compiles its DX12 shaders with
+      # it instead of FXC (src/windows/dxc.rs). Outside source/: a release
+      # build needs a clean tree.
+      - name: Fetch DXC for the DX12 shaders
+        shell: pwsh
+        env:
+          DXC_URL: https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/dxc_2026_11_26.zip
+          DXC_SHA256: c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'dxc.zip'
+          Invoke-WebRequest -Uri $env:DXC_URL -OutFile $zip
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:DXC_SHA256) { throw "DXC archive SHA-256 is $hash, expected $env:DXC_SHA256" }
+          $dir = Join-Path $env:RUNNER_TEMP 'dxc'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+          $arch = if ($env:HEX_WINDOWS_ARCH -eq 'aarch64') { 'arm64' } else { 'x64' }
+          $dll = Join-Path $dir "bin\$arch\dxcompiler.dll"
+          if ((Get-AuthenticodeSignature -LiteralPath $dll).Status -ne 'Valid') { throw "$dll is not validly signed" }
+          Add-Content $env:GITHUB_ENV "HEX_DXC_DLL=$dll"
       - name: Build
         shell: bash
         run: |

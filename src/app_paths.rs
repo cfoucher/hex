@@ -53,6 +53,14 @@ pub fn models_dir() -> Result<PathBuf> {
     machine_local(&MODELS, "models")
 }
 
+/// Where the Windows app unpacks its DirectX Shader Compiler
+/// (`windows::dxc`): machine-local, out of Roaming Profiles.
+#[cfg(all(windows, hex_dxc))]
+pub fn dxc_dir() -> Result<PathBuf> {
+    static DXC: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    machine_local(&DXC, "dxc")
+}
+
 /// Where Hex Annotate writes new `.hexannotation` packages by default:
 /// `<support>/annotations`, except on Windows without an explicit
 /// `HEX_APPLICATION_SUPPORT_DIR`, where `%LOCALAPPDATA%\hex\annotations` keeps

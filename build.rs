@@ -1,6 +1,30 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Embeds `dll` (DXC's `dxcompiler.dll`) for `windows::dxc`, with a content
+/// hash naming the folder it unpacks to.
+fn embed_dxc(dll: &std::path::Path) {
+    use std::hash::{Hash, Hasher};
+    assert!(
+        dll.is_absolute(),
+        "HEX_DXC_DLL must be an absolute path, not {}",
+        dll.display()
+    );
+    let bytes =
+        std::fs::read(dll).unwrap_or_else(|error| panic!("HEX_DXC_DLL {}: {error}", dll.display()));
+    assert!(
+        bytes.starts_with(b"MZ"),
+        "HEX_DXC_DLL {} is not a DLL",
+        dll.display()
+    );
+    let mut hasher = std::hash::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    println!("cargo:rerun-if-changed={}", dll.display());
+    println!("cargo:rustc-env=HEX_DXC_DLL_PATH={}", dll.display());
+    println!("cargo:rustc-env=HEX_DXC_ID={:016x}", hasher.finish());
+    println!("cargo::rustc-cfg=hex_dxc");
+}
+
 fn main() {
     check_windows_split();
     x86_baseline();
@@ -14,6 +38,15 @@ fn main() {
         || std::env::var("HEX_TEST_BUILD").as_deref() == Ok("1")
     {
         println!("cargo::rustc-cfg=hex_dev_onboarding");
+    }
+    // `hex_dxc`: a Windows build embeds DXC's `dxcompiler.dll` when
+    // `HEX_DXC_DLL` names it (`windows::dxc`); without it, FXC as before.
+    println!("cargo::rustc-check-cfg=cfg(hex_dxc)");
+    println!("cargo:rerun-if-env-changed=HEX_DXC_DLL");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && let Some(dll) = std::env::var_os("HEX_DXC_DLL").filter(|dll| !dll.is_empty())
+    {
+        embed_dxc(&PathBuf::from(dll));
     }
     // `hex_capture`: the `capture` experiment's code, in every macOS, Linux,
     // and Windows build (`scrawl-capture` is their dependency).

@@ -128,6 +128,14 @@ whole clip. CPU devices (including ARM64) always use the whole-clip path. Set
   `TRANSCRIBE_CMAKE_ARGS=-DGGML_NATIVE=OFF -DGGML_OPENMP=OFF`, as
   `.github/workflows/check-windows.yml` does.
 
+Release builds set `HEX_DXC_DLL` to the absolute path of `dxcompiler.dll` from
+Microsoft's DXC release for the target's architecture (`bin\x64` or
+`bin\arm64`; the version and SHA-256 are pinned in
+`.github/workflows/build-desktop.yml`). `hex.exe` embeds it, unpacks it to
+`%LOCALAPPDATA%\hex\dxc\<hash>` before its first GPU device, and names it to
+Rune, so the window's and HUD's DX12 shaders compile with DXC instead of FXC
+(`src/windows/dxc.rs`). A build without it compiles them with FXC.
+
 `.cargo/config.toml` links the C and C++ runtimes statically. Distributed builds
 also set `TRANSCRIBE_CMAKE_ARGS=-DGGML_NATIVE=OFF`; without it ggml tunes its
 CPU kernels to the build machine and the binary can crash on older CPUs.
