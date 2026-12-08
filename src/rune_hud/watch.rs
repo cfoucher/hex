@@ -48,6 +48,11 @@ pub(super) enum FirstFrame {
     Waiting {
         attempt: u64,
         started: Instant,
+        /// When the overlay's GPU surface was first seen, from which the show
+        /// has [`FIRST_FRAME`] to present. Rune builds the surface (and, cold,
+        /// the GPU device) on the overlay's own thread, which on an idle PC
+        /// takes seconds: that build is not the first frame being late.
+        surfaced: Option<Instant>,
         presents: u64,
         /// Carried from an earlier failed attempt until this one resolves.
         prior: Option<PriorFailure>,
@@ -97,6 +102,18 @@ pub(super) struct FirstFrameCheck {
 #[cfg(any(target_os = "windows", test))]
 pub(super) const FIRST_FRAME: Duration = Duration::from_millis(1500);
 
+/// How long a started HUD may take to get its GPU surface before the show
+/// counts as frame-less; [`FIRST_FRAME`] then runs from the surface. A cold
+/// show (the first after Rune let its device go, five idle minutes) makes the
+/// GPU device before its surface, and usually the HUD's pipelines too (the
+/// device warm-up's `prepare_gpu`). With FXC that took up to 12 s on an Intel
+/// Arc iGPU, so a [`FIRST_FRAME`] budget from the start hid the HUD just as
+/// its surface arrived. Work after the surface, such as a painter the first
+/// frame still has to build, stays inside [`FIRST_FRAME`]. A surface that
+/// never comes is hidden after this.
+#[cfg(any(target_os = "windows", test))]
+pub(super) const SURFACE_BUDGET: Duration = Duration::from_secs(15);
+
 /// How long a failed HUD show waits before the HUD is shown again.
 #[cfg(any(target_os = "windows", test))]
 pub(super) const HUD_BACKOFF: Duration = Duration::from_secs(60);
@@ -121,8 +138,9 @@ impl FirstFrame {
     /// that can't show is not rebuilt on every dictation (#2175). An attempt
     /// that begins has its own present baseline and clock, its own hide, and no
     /// inherited no-frame decision. A second start while the last attempt still
-    /// runs restarts it.
-    pub(super) fn start(&mut self, at: Instant, presents: u64) -> bool {
+    /// runs restarts it. `surfaced` says whether the overlay already has its
+    /// GPU surface, so its first-frame clock runs from now.
+    pub(super) fn start(&mut self, at: Instant, presents: u64, surfaced: bool) -> bool {
         if self.backing_off(at) {
             return false;
         }
@@ -140,6 +158,7 @@ impl FirstFrame {
         *self = Self::Waiting {
             attempt,
             started: at,
+            surfaced: surfaced.then_some(at),
             presents,
             prior,
         };
@@ -197,8 +216,10 @@ impl FirstFrame {
         self.current_attempt() == Some(hide.attempt) && hide.presents == presents
     }
 
-    /// One poll: resolves the attempt once `FIRST_FRAME` has passed, then
-    /// decides its one hide and, when it presented nothing, the show backoff.
+    /// One poll: resolves the attempt once a frame presented, once
+    /// `FIRST_FRAME` has passed since its GPU surface was first seen, or once
+    /// `SURFACE_BUDGET` has passed with no surface; then decides its one hide
+    /// and, when it presented nothing, the show backoff.
     /// Only this attempt's own frame-less resolve hides: Rune's overlay failure
     /// is a reason for Settings and the log, never a hide of its own, since a
     /// failed overlay presents nothing and the frame-less resolve covers it. A
@@ -212,13 +233,30 @@ impl FirstFrame {
         failure: Option<&str>,
         surface: Option<&str>,
     ) -> FirstFrameCheck {
-        let ready = matches!(
-            self,
-            Self::Waiting { started, .. } if now.saturating_duration_since(*started) >= FIRST_FRAME
-        );
+        if let Self::Waiting { surfaced, .. } = self
+            && surfaced.is_none()
+            && surface.is_some()
+        {
+            *surfaced = Some(now);
+        }
+        let ready = match self {
+            Self::Waiting {
+                presents: baseline, ..
+            } if presents != *baseline => true,
+            Self::Waiting {
+                surfaced: Some(at), ..
+            } => now.saturating_duration_since(*at) >= FIRST_FRAME,
+            Self::Waiting {
+                started,
+                surfaced: None,
+                ..
+            } => now.saturating_duration_since(*started) >= SURFACE_BUDGET,
+            _ => false,
+        };
         if ready {
             let Self::Waiting {
                 attempt,
+                surfaced,
                 presents: baseline,
                 prior,
                 ..
@@ -229,11 +267,18 @@ impl FirstFrame {
             if presents == baseline {
                 let failures = prior.map_or(0, |prior| prior.failures).saturating_add(1);
                 let cooldown = backoff_after(failures);
-                let reason = format!(
-                    "shown but presented no frame in {} ms; surface: {}",
-                    FIRST_FRAME.as_millis(),
-                    surface.unwrap_or("none")
-                );
+                let reason = if surfaced.is_some() {
+                    format!(
+                        "shown but presented no frame in {} ms; surface: {}",
+                        FIRST_FRAME.as_millis(),
+                        surface.unwrap_or("none")
+                    )
+                } else {
+                    format!(
+                        "shown but got no GPU surface in {} ms; surface: none",
+                        SURFACE_BUDGET.as_millis(),
+                    )
+                };
                 *self = Self::Failed {
                     attempt,
                     failures,

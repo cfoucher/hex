@@ -546,7 +546,8 @@ impl Hud {
                 // start (the HUD is backing off) opens none, so there is no
                 // first frame to wait for: its recording spends its one re-ask
                 // up front, and the show below builds nothing (#2175).
-                if !watch.first_frame.start(Instant::now(), presents) {
+                let surfaced = overlay.surface_description().is_some();
+                if !watch.first_frame.start(Instant::now(), presents, surfaced) {
                     self.reshown = true;
                 }
             }
